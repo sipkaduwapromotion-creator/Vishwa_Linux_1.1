@@ -1,0 +1,82 @@
+name: Build Vishwa Mini OS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mini-os.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Build Debian Live ISO
+        run: |
+          mkdir -p "$RUNNER_TEMP/mini-os" output
+          docker run --rm --privileged -i \
+            -v "$RUNNER_TEMP/mini-os:/build" \
+            -v "$PWD/output:/output" \
+            -w /build debian:trixie-slim bash -se <<'BUILD'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            live-build debootstrap xorriso squashfs-tools isolinux syslinux-common \
+            grub-pc-bin grub-efi-amd64-bin mtools dosfstools fdisk cpio rsync
+
+          lb config --mode debian --distribution trixie --architectures amd64 \
+            --binary-images iso-hybrid --bootloaders 'syslinux grub-efi' \
+            --debian-installer none --archive-areas main --apt-recommends false \
+            --bootappend-live 'boot=live components username=vishwa hostname=vishwa-mini quiet' \
+            --iso-application 'Vishwa Mini OS' --iso-volume VISHWA_MINI
+
+          mkdir -p config/package-lists config/includes.chroot/etc/lightdm/lightdm.conf.d
+          cat > config/package-lists/desktop.list.chroot <<'PACKAGES'
+          live-boot
+          live-config
+          live-config-systemd
+          systemd-sysv
+          sudo
+          xserver-xorg-core
+          xserver-xorg-input-libinput
+          xserver-xorg-video-vesa
+          dbus-x11
+          lightdm
+          lightdm-gtk-greeter
+          openbox
+          pcmanfm
+          xterm
+          fonts-dejavu-core
+          PACKAGES
+
+          cat > config/includes.chroot/etc/lightdm/lightdm.conf.d/90-vishwa.conf <<'LIGHTDM'
+          [Seat:*]
+          user-session=openbox
+          autologin-user=vishwa
+          autologin-user-timeout=0
+          autologin-session=openbox
+          LIGHTDM
+
+          lb build
+          iso=live-image-amd64.hybrid.iso
+          test -s "$iso"
+          xorriso -indev "$iso" -report_el_torito plain > /tmp/boot-report
+          cat /tmp/boot-report
+          grep -q 'BIOS' /tmp/boot-report
+          grep -q 'UEFI' /tmp/boot-report
+          cp "$iso" /output/Vishwa-Mini-OS-amd64.iso
+          cd /output
+          sha256sum Vishwa-Mini-OS-amd64.iso > Vishwa-Mini-OS-amd64.iso.sha256
+          BUILD
+
+      - name: Upload ISO and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vishwa-Mini-OS-amd64
+          path: output/
+          compression-level: 0
+          if-no-files-found: error

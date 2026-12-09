@@ -38,7 +38,7 @@ jobs:
             alpine-base linux-virt busybox-static ca-certificates openbox tint2 feh xterm \
             xorg-server xinit xauth xprop xf86-input-libinput xf86-video-vesa font-dejavu \
             dbus desktop-file-utils pcmanfm adwaita-icon-theme firefox vlc vlc-qt abiword gnumeric \
-            mkinitfs sfdisk lsblk e2fsprogs dosfstools doas
+            mkinitfs sfdisk lsblk e2fsprogs dosfstools doas eudev
           cp root/boot/vmlinuz-virt iso/boot/vmlinuz
           kver="$(ls root/lib/modules)"
           mkdir -p early/bin early/dev early/proc early/sys early/run early/lib/modules
@@ -196,6 +196,7 @@ jobs:
           #!/bin/sh
           set -eu
           export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          echo VISHWA_INSTALL_STARTED > /dev/ttyS0 2>/dev/null || true
           grep -qs ' /run/lower squashfs ' /proc/mounts || {
             echo 'Start the installer from the Vishwa Live ISO.'
             exit 1
@@ -294,7 +295,7 @@ jobs:
           chroot root chown -R vishwa:vishwa /home/vishwa
           sed -i '/^tty1::/d' root/etc/inittab
           printf '\ntty1::respawn:/usr/local/bin/vishwa-console\n' >> root/etc/inittab
-          for service in devfs dmesg mdev; do chroot root rc-update add "$service" sysinit; done
+          for service in devfs dmesg udev udev-trigger; do chroot root rc-update add "$service" sysinit; done
           for service in bootmisc hostname; do chroot root rc-update add "$service" boot; done
           chroot root rc-update add dbus default
           chroot root rc-update add local default
@@ -380,6 +381,8 @@ jobs:
 
           with socket.socket(socket.AF_UNIX) as monitor:
               monitor.connect(os.path.join(os.environ["RUNNER_TEMP"], "vishwa-monitor"))
+              monitor.settimeout(3)
+              monitor.recv(4096)
               def key(code):
                   monitor.sendall(f"sendkey {code}\n".encode())
                   time.sleep(0.22)
@@ -396,7 +399,19 @@ jobs:
             if grep -qs VISHWA_INSTALL_ERROR output/installer-test.log; then tail -50 output/installer-test.log; exit 1; fi
             sleep 2
           done
-          if ! grep -q VISHWA_INSTALL_DONE output/installer-test.log; then tail -80 output/installer-test.log; exit 1; fi
+          if ! grep -q VISHWA_INSTALL_DONE output/installer-test.log; then
+            python3 - <<'SCREEN'
+          import os
+          import socket
+          with socket.socket(socket.AF_UNIX) as monitor:
+              monitor.connect(os.path.join(os.environ["RUNNER_TEMP"], "vishwa-monitor"))
+              monitor.recv(4096)
+              monitor.sendall(f"screendump {os.getcwd()}/output/installer-screen.ppm\n".encode())
+              monitor.recv(4096)
+          SCREEN
+            tail -80 output/installer-test.log
+            exit 1
+          fi
           kill "$vm"
           wait "$vm" || true
           qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga std \

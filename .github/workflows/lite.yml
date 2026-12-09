@@ -38,7 +38,7 @@ jobs:
             alpine-base linux-virt busybox-static ca-certificates openbox tint2 feh xterm \
             xorg-server xinit xauth xprop xf86-input-libinput xf86-video-vesa font-dejavu \
             dbus desktop-file-utils pcmanfm adwaita-icon-theme firefox vlc vlc-qt abiword gnumeric \
-            grub-bios grub-efi mkinitfs sfdisk lsblk e2fsprogs dosfstools doas
+            mkinitfs sfdisk lsblk e2fsprogs dosfstools doas
           cp root/boot/vmlinuz-virt iso/boot/vmlinuz
           kver="$(ls root/lib/modules)"
           mkdir -p early/bin early/dev early/proc early/sys early/run early/lib/modules
@@ -128,6 +128,7 @@ jobs:
           Icon=vishwa
           DESKTOP
           apk --root /work/root --repositories-file /work/repositories --no-cache add xdotool
+          apk --root /work/root --repositories-file /work/repositories --no-cache --no-scripts add grub-bios grub-efi
           cat > root/home/vishwa/.config/openbox/menu.xml <<'MENU'
           <openbox_menu xmlns="http://openbox.org/3.4/menu">
           <menu id="root-menu" label="Vishwa Linux">
@@ -227,6 +228,7 @@ jobs:
           read -r confirmation
           [ "$confirmation" = erase ] || { echo 'Cancelled.'; exit 1; }
 
+          echo VISHWA_INSTALL_PARTITION > /dev/ttyS0 2>/dev/null || true
           sfdisk --wipe always --wipe-partitions always "$disk" <<'PARTITIONS'
           label: gpt
           size=2M,type=21686148-6449-6E6F-744E-656564454649
@@ -269,8 +271,17 @@ jobs:
           }
           GRUBDISK
           echo VISHWA_INSTALL_GRUB > /dev/ttyS0 2>/dev/null || true
-          grub-install --target=i386-pc --boot-directory="$target/boot" "$disk"
-          grub-install --target=x86_64-efi --boot-directory="$target/boot" --efi-directory="$target/boot/efi" --removable --no-nvram
+          install_grub() {
+            if grub-install "$@" > /run/vishwa-grub.log 2>&1; then
+              cat /run/vishwa-grub.log
+            else
+              cat /run/vishwa-grub.log
+              cat /run/vishwa-grub.log > /dev/ttyS0 2>/dev/null || true
+              return 1
+            fi
+          }
+          install_grub --target=i386-pc --boot-directory="$target/boot" "$disk"
+          install_grub --target=x86_64-efi --boot-directory="$target/boot" --efi-directory="$target/boot/efi" --removable --no-nvram
           sed -i '/Install Vishwa Linux/d' "$target/home/vishwa/.config/openbox/menu.xml"
           sed -i '/^permit nopass vishwa as root cmd \/usr\/local\/bin\/vishwa-install args$/d' "$target/etc/doas.conf"
           sync
@@ -385,7 +396,7 @@ jobs:
             if grep -qs VISHWA_INSTALL_ERROR output/installer-test.log; then tail -50 output/installer-test.log; exit 1; fi
             sleep 2
           done
-          grep -q VISHWA_INSTALL_DONE output/installer-test.log
+          if ! grep -q VISHWA_INSTALL_DONE output/installer-test.log; then tail -80 output/installer-test.log; exit 1; fi
           kill "$vm"
           wait "$vm" || true
           qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga std \

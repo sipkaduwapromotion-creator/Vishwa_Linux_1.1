@@ -42,7 +42,19 @@ jobs:
           kver="$(ls root/lib/modules)"
           mkdir -p early/bin early/dev early/proc early/sys early/run early/lib/modules
           cp root/bin/busybox.static early/bin/busybox
-          cp -a "root/lib/modules/$kver" early/lib/modules/
+          module_root="root/lib/modules/$kver"
+          mkdir -p "early/lib/modules/$kver"
+          cp "$module_root"/modules.* "early/lib/modules/$kver/"
+          for module in loop squashfs overlay xz_dec; do
+            find "$module_root/kernel" -name "$module.ko*" | while read -r file; do
+              relative="${file#root/}"
+              mkdir -p "early/${relative%/*}"
+              cp "$file" "early/$relative"
+            done
+          done
+          # Keep desktop and common PC drivers. Omit server-only and legacy buses.
+          rm -rf "$module_root/kernel/drivers/infiniband" "$module_root/kernel/drivers/media"
+          chroot root depmod "$kver"
           rm -rf root/boot/* root/var/cache/apk/* root/usr/share/man root/usr/share/doc
           rm -f root/bin/busybox.static
           cat > early/init <<'INIT'
@@ -53,17 +65,19 @@ jobs:
           mount -t devtmpfs devtmpfs /dev
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
+          echo 'Vishwa initramfs started'
           mount -t tmpfs tmpfs /run
           mkdir -p /run/lower /run/upper /run/work /newroot
-          modprobe loop
-          modprobe squashfs
-          modprobe overlay
+          modprobe loop || test -e /dev/loop-control
+          modprobe squashfs || grep -qw squashfs /proc/filesystems
+          modprobe overlay || grep -qw overlay /proc/filesystems
           mount -t squashfs -o loop,ro /root.sfs /run/lower
           mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/upper,workdir=/run/work /newroot
           for fs in dev proc sys run; do
             mkdir -p "/newroot/$fs"
             mount --move "/$fs" "/newroot/$fs"
           done
+          echo 'Starting Vishwa live system'
           exec switch_root /newroot /sbin/init
           INIT
           chmod +x early/init
@@ -186,7 +200,7 @@ jobs:
           done
           NET
           chmod +x root/etc/local.d/network.start
-          mksquashfs root early/root.sfs -comp xz -b 1M -noappend -processors 2
+          mksquashfs root early/root.sfs -comp xz -b 1M -Xdict-size 100% -noappend -processors 2
           (cd early && find . -print | cpio -o -H newc --quiet) > iso/boot/initramfs
           BUILD
 
@@ -204,7 +218,7 @@ jobs:
             set menu_color_highlight=black/light-cyan
           fi
           menuentry 'Start Vishwa Linux 1.1 Lite' {
-            linux /boot/vmlinuz quiet console=tty0
+            linux /boot/vmlinuz console=ttyS0,115200 console=tty0
             initrd /boot/initramfs
           }
           GRUB
@@ -220,11 +234,12 @@ jobs:
       - name: Boot Openbox in QEMU
         run: |
           iso=output/Vishwa-Linux-1.1-Lite-amd64.iso
-          qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga virtio \
+          touch output/desktop-boot.log
+          qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga std \
             -cdrom "$iso" -boot d -display none -serial file:output/desktop-boot.log -no-reboot &
           vm=$!
           trap 'kill "$vm" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 45); do
             if grep -q VISHWA_DESKTOP_READY output/desktop-boot.log; then
               echo 'Openbox desktop booted in QEMU.' >> "$GITHUB_STEP_SUMMARY"
               exit 0

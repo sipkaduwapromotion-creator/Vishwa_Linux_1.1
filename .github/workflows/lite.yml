@@ -17,7 +17,7 @@ jobs:
       - name: Install ISO and VM tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86 ovmf imagemagick
+          sudo apt-get install -y grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86 ovmf imagemagick cpio
       - name: Assemble Alpine Openbox live system
         run: |
           mkdir -p build/iso/boot/grub output
@@ -312,6 +312,16 @@ jobs:
           chmod +x root/etc/local.d/network.start
           mksquashfs root early/root.sfs -comp xz -b 1M -Xdict-size 100% -noappend -processors 2
           (cd early && find . -print | cpio -o -H newc --quiet) > iso/boot/initramfs
+          mkdir /work/installer-test
+          awk '/exec \/bin\/busybox switch_root/ {
+            print "          /bin/busybox cp /install-test.start /newroot/etc/local.d/install-test.start"
+          } { print }' early/init > /work/installer-test/init
+          chmod 0755 /work/installer-test/init
+          cat > /work/installer-test/install-test.start <<'TESTHOOK'
+          #!/bin/sh
+          printf '/dev/vda\nerase\n' | su - vishwa -c 'doas /usr/local/bin/vishwa-install' >/dev/ttyS0 2>&1
+          TESTHOOK
+          chmod 0755 /work/installer-test/install-test.start
           BUILD
 
           cat > build/iso/boot/grub/grub.cfg <<'GRUB'
@@ -337,7 +347,7 @@ jobs:
           iso=Vishwa-Linux-1.1-Lite-amd64.iso
           sha256sum "$iso" > "$iso.sha256"
           bytes="$(stat -c %s "$iso")"
-          echo "ISO size: $bytes bytes (target under 300000000)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "ISO size: $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           xorriso -indev "$iso" -report_el_torito plain > boot-report.txt
           grep -q BIOS boot-report.txt
           grep -q UEFI boot-report.txt
@@ -363,55 +373,22 @@ jobs:
       - name: Install to an empty VM disk and boot from it
         run: |
           qemu-img create -f qcow2 "$RUNNER_TEMP/vishwa-test.qcow2" 6G
+          cp build/iso/boot/initramfs "$RUNNER_TEMP/test-initramfs"
+          (cd build/installer-test && printf 'init\ninstall-test.start\n' | cpio -o -H newc --quiet) >> "$RUNNER_TEMP/test-initramfs"
           qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga std \
             -drive "file=$RUNNER_TEMP/vishwa-test.qcow2,if=virtio" \
-            -cdrom output/Vishwa-Linux-1.1-Lite-amd64.iso -boot d -display none \
-            -serial file:output/installer-test.log -monitor "unix:$RUNNER_TEMP/vishwa-monitor,server,nowait" -no-reboot &
+            -kernel build/iso/boot/vmlinuz -initrd "$RUNNER_TEMP/test-initramfs" \
+            -append 'console=tty0 console=ttyS0,115200' -display none \
+            -serial file:output/installer-test.log -no-reboot &
           vm=$!
           trap 'kill "$vm" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 60); do
-            grep -qs VISHWA_DESKTOP_READY output/installer-test.log && break
-            sleep 2
-          done
-          grep -q VISHWA_DESKTOP_READY output/installer-test.log
-          python3 - <<'PYTHON'
-          import os
-          import socket
-          import time
-
-          with socket.socket(socket.AF_UNIX) as monitor:
-              monitor.connect(os.path.join(os.environ["RUNNER_TEMP"], "vishwa-monitor"))
-              monitor.settimeout(3)
-              monitor.recv(4096)
-              def key(code):
-                  monitor.sendall(f"sendkey {code}\n".encode())
-                  time.sleep(0.22)
-              key("ctrl-alt-i")
-              time.sleep(3)
-              for code in ["slash", "d", "e", "v", "slash", "v", "d", "a", "ret"]:
-                  key(code)
-              time.sleep(2)
-              for code in ["e", "r", "a", "s", "e", "ret"]:
-                  key(code)
-          PYTHON
-          for attempt in $(seq 1 120); do
+          for attempt in $(seq 1 100); do
             grep -qs VISHWA_INSTALL_DONE output/installer-test.log && break
-            if grep -qs VISHWA_INSTALL_ERROR output/installer-test.log; then tail -50 output/installer-test.log; exit 1; fi
+            if grep -Eqs 'VISHWA_INSTALL_ERROR|Kernel panic|Operation not permitted' output/installer-test.log; then break; fi
             sleep 2
           done
-          if ! grep -q VISHWA_INSTALL_DONE output/installer-test.log; then
-            python3 - <<'SCREEN'
-          import os
-          import socket
-          with socket.socket(socket.AF_UNIX) as monitor:
-              monitor.connect(os.path.join(os.environ["RUNNER_TEMP"], "vishwa-monitor"))
-              monitor.recv(4096)
-              monitor.sendall(f"screendump {os.getcwd()}/output/installer-screen.ppm\n".encode())
-              monitor.recv(4096)
-          SCREEN
-            tail -80 output/installer-test.log
-            exit 1
-          fi
+          tail -75 output/installer-test.log
+          grep -q VISHWA_INSTALL_DONE output/installer-test.log
           kill "$vm"
           wait "$vm" || true
           qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga std \

@@ -55,30 +55,27 @@ jobs:
           # Keep desktop and common PC drivers. Omit server-only and legacy buses.
           rm -rf "$module_root/kernel/drivers/infiniband" "$module_root/kernel/drivers/media"
           chroot root depmod "$kver"
-          rm -rf root/boot/* root/var/cache/apk/* root/usr/share/man root/usr/share/doc
+          rm -rf root/boot/* root/var/cache/apk/* root/usr/share/man root/usr/share/doc root/usr/share/locale
           rm -f root/bin/busybox.static
           cat > early/init <<'INIT'
           #!/bin/busybox sh
           export PATH=/bin
-          busybox --install -s /bin
-          set -e
-          mount -t devtmpfs devtmpfs /dev
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          echo 'Vishwa initramfs started'
-          mount -t tmpfs tmpfs /run
-          mkdir -p /run/lower /run/upper /run/work /newroot
-          modprobe loop || test -e /dev/loop-control
-          modprobe squashfs || grep -qw squashfs /proc/filesystems
-          modprobe overlay || grep -qw overlay /proc/filesystems
-          mount -t squashfs -o loop,ro /root.sfs /run/lower
-          mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/upper,workdir=/run/work /newroot
+          set -ex
+          /bin/busybox mount -t devtmpfs devtmpfs /dev
+          /bin/busybox mount -t proc proc /proc
+          /bin/busybox mount -t sysfs sysfs /sys
+          /bin/busybox mount -t tmpfs tmpfs /run
+          /bin/busybox mkdir -p /run/lower /run/upper /run/work /newroot
+          /bin/busybox modprobe loop || test -e /dev/loop-control
+          /bin/busybox modprobe squashfs || /bin/busybox grep -qw squashfs /proc/filesystems
+          /bin/busybox modprobe overlay || /bin/busybox grep -qw overlay /proc/filesystems
+          /bin/busybox mount -t squashfs -o loop,ro /root.sfs /run/lower
+          /bin/busybox mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/upper,workdir=/run/work /newroot
           for fs in dev proc sys run; do
-            mkdir -p "/newroot/$fs"
-            mount --move "/$fs" "/newroot/$fs"
+            /bin/busybox mkdir -p "/newroot/$fs"
+            /bin/busybox mount --move "/$fs" "/newroot/$fs"
           done
-          echo 'Starting Vishwa live system'
-          exec switch_root /newroot /sbin/init
+          exec /bin/busybox switch_root /newroot /sbin/init
           INIT
           chmod +x early/init
 
@@ -218,7 +215,7 @@ jobs:
             set menu_color_highlight=black/light-cyan
           fi
           menuentry 'Start Vishwa Linux 1.1 Lite' {
-            linux /boot/vmlinuz console=ttyS0,115200 console=tty0
+            linux /boot/vmlinuz console=tty0 console=ttyS0,115200
             initrd /boot/initramfs
           }
           GRUB
@@ -245,6 +242,7 @@ jobs:
               exit 0
             fi
             kill -0 "$vm"
+            if grep -q "Kernel panic" output/desktop-boot.log; then break; fi
             sleep 3
           done
           cat output/desktop-boot.log

@@ -1,0 +1,244 @@
+name: Build Vishwa Linux 1.1 Lite
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/lite.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Install ISO and VM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86 ovmf imagemagick
+      - name: Assemble Alpine Openbox live system
+        run: |
+          mkdir -p build/iso/boot/grub output
+          convert -size 1024x768 gradient:'#091426-#154a65' -fill '#45ded0' \
+            -font DejaVu-Sans-Bold -gravity center -pointsize 125 -annotate +0-55 'V' \
+            -fill white -pointsize 48 -annotate +0+68 'Vishwa Linux 1.1' \
+            build/vishwa.png
+          docker run --rm -i -v "$PWD/build:/work" -w /work alpine:3.23 sh -se <<'BUILD'
+          apk add --no-cache squashfs-tools cpio
+          cat > repositories <<'REPOS'
+          https://dl-cdn.alpinelinux.org/alpine/v3.23/main
+          https://dl-cdn.alpinelinux.org/alpine/v3.23/community
+          REPOS
+          mkdir -p root/etc/apk/keys early
+          cp /etc/apk/keys/* root/etc/apk/keys/
+          cp repositories root/etc/apk/repositories
+          apk --root /work/root --repositories-file /work/repositories --initdb --no-cache add \
+            alpine-base linux-virt busybox-static ca-certificates openbox tint2 feh xterm \
+            xorg-server xinit xauth xprop xf86-input-libinput xf86-video-vesa font-dejavu \
+            dbus desktop-file-utils pcmanfm adwaita-icon-theme firefox vlc vlc-qt abiword gnumeric
+          cp root/boot/vmlinuz-virt iso/boot/vmlinuz
+          kver="$(ls root/lib/modules)"
+          mkdir -p early/bin early/dev early/proc early/sys early/run early/lib/modules
+          cp root/bin/busybox.static early/bin/busybox
+          cp -a "root/lib/modules/$kver" early/lib/modules/
+          rm -rf root/boot/* root/var/cache/apk/* root/usr/share/man root/usr/share/doc
+          rm -f root/bin/busybox.static
+          cat > early/init <<'INIT'
+          #!/bin/busybox sh
+          export PATH=/bin
+          busybox --install -s /bin
+          set -e
+          mount -t devtmpfs devtmpfs /dev
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t tmpfs tmpfs /run
+          mkdir -p /run/lower /run/upper /run/work /newroot
+          modprobe loop
+          modprobe squashfs
+          modprobe overlay
+          mount -t squashfs -o loop,ro /root.sfs /run/lower
+          mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/upper,workdir=/run/work /newroot
+          for fs in dev proc sys run; do
+            mkdir -p "/newroot/$fs"
+            mount --move "/$fs" "/newroot/$fs"
+          done
+          exec switch_root /newroot /sbin/init
+          INIT
+          chmod +x early/init
+
+          chroot root adduser -D -s /bin/ash vishwa
+          for group in audio video input; do
+            chroot root addgroup vishwa "$group"
+          done
+          mkdir -p root/etc/X11 root/etc/profile.d root/usr/local/bin root/usr/share/vishwa \
+            root/usr/share/icons/hicolor/scalable/apps root/home/vishwa/.config/openbox \
+            root/home/vishwa/.config/gtk-3.0 root/home/vishwa/.config/tint2
+          cp vishwa.png root/usr/share/vishwa/wallpaper.png
+          cp vishwa.png iso/boot/grub/vishwa.png
+          printf 'vishwa-lite\n' > root/etc/hostname
+          printf '\nPRETTY_NAME="Vishwa Linux 1.1 Lite"\n' >> root/etc/os-release
+          printf 'export PS1="Vishwa \\u@\\h:\\w \\$ "\n' > root/etc/profile.d/vishwa.sh
+          cat > root/usr/share/icons/hicolor/scalable/apps/vishwa.svg <<'SVG'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#10293f"/><path d="M14 17h8l10 25 10-25h8L36 51h-8z" fill="#45ded0"/></svg>
+          SVG
+          cat > root/home/vishwa/.config/gtk-3.0/settings.ini <<'GTK'
+          [Settings]
+          gtk-application-prefer-dark-theme=1
+          gtk-icon-theme-name=Adwaita
+          GTK
+          cat > root/home/vishwa/.config/tint2/tint2rc <<'PANEL'
+          rounded = 0
+          border_width = 0
+          background_color = #10293f 100
+          panel_items = LTSC
+          panel_background_id = 1
+          panel_position = bottom center horizontal
+          panel_size = 100% 35
+          launcher_item_app = /usr/share/applications/vishwa-menu.desktop
+          launcher_icon_size = 25
+          time1_format = %H:%M
+          PANEL
+          cat > root/usr/share/applications/vishwa-menu.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Vishwa Menu
+          Exec=sh -c "xdotool key ctrl+Escape"
+          Icon=vishwa
+          DESKTOP
+          apk --root /work/root --repositories-file /work/repositories --no-cache add xdotool
+          cat > root/home/vishwa/.config/openbox/menu.xml <<'MENU'
+          <openbox_menu xmlns="http://openbox.org/3.4/menu">
+          <menu id="root-menu" label="Vishwa Linux">
+          <item label="Firefox"><action name="Execute"><command>firefox</command></action></item>
+          <item label="VLC"><action name="Execute"><command>vlc</command></action></item>
+          <item label="AbiWord"><action name="Execute"><command>abiword</command></action></item>
+          <item label="Gnumeric"><action name="Execute"><command>gnumeric</command></action></item>
+          <item label="Files"><action name="Execute"><command>pcmanfm</command></action></item>
+          <item label="Terminal"><action name="Execute"><command>xterm -ls</command></action></item>
+          </menu>
+          </openbox_menu>
+          MENU
+          cat > root/home/vishwa/.config/openbox/autostart <<'AUTOSTART'
+          feh --bg-fill /usr/share/vishwa/wallpaper.png &
+          tint2 &
+          AUTOSTART
+          mkdir -p root/usr/share/themes/Vishwa/openbox-3
+          cat > root/usr/share/themes/Vishwa/openbox-3/themerc <<'THEME'
+          window.active.title.bg: Solid Flat
+          window.active.title.bg.color: #10293f
+          window.active.label.text.color: #ffffff
+          window.active.button.unpressed.image.color: #45ded0
+          window.inactive.title.bg: Solid Flat
+          window.inactive.title.bg.color: #25364c
+          menu.items.bg: Solid Flat
+          menu.items.bg.color: #10293f
+          menu.items.text.color: #ffffff
+          menu.items.active.bg: Solid Flat
+          menu.items.active.bg.color: #246778
+          menu.items.active.text.color: #ffffff
+          THEME
+          cat > root/home/vishwa/.config/openbox/rc.xml <<'OPENBOX'
+          <openbox_config xmlns="http://openbox.org/3.4/rc">
+          <theme><name>Vishwa</name><titleLayout>NLIMC</titleLayout></theme>
+          <menu><file>menu.xml</file></menu>
+          <keyboard><keybind key="C-Escape"><action name="ShowMenu"><menu>root-menu</menu></action></keybind></keyboard>
+          <mouse><context name="Root"><mousebind button="Right" action="Press"><action name="ShowMenu"><menu>root-menu</menu></action></mousebind></context></mouse>
+          </openbox_config>
+          OPENBOX
+          cat > root/usr/local/bin/vishwa-session <<'SESSION'
+          #!/bin/sh
+          su -p vishwa -s /bin/sh -c 'HOME=/home/vishwa USER=vishwa LOGNAME=vishwa dbus-run-session -- openbox-session' &
+          session=$!
+          while kill -0 "$session" 2>/dev/null; do
+            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id #'; then
+              echo VISHWA_DESKTOP_READY > /dev/ttyS0 2>/dev/null || true
+              break
+            fi
+            sleep 1
+          done
+          wait "$session"
+          SESSION
+          cat > root/usr/local/bin/vishwa-console <<'CONSOLE'
+          #!/bin/sh
+          export XAUTHORITY=/home/vishwa/.Xauthority
+          xauth -f "$XAUTHORITY" add :0 . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          chown vishwa:vishwa "$XAUTHORITY"
+          exec xinit /usr/local/bin/vishwa-session -- /usr/bin/Xorg :0 vt1 -nolisten tcp -auth "$XAUTHORITY"
+          CONSOLE
+          chmod +x root/usr/local/bin/vishwa-session root/usr/local/bin/vishwa-console
+          chroot root chown -R vishwa:vishwa /home/vishwa
+          sed -i '/^tty1::/d' root/etc/inittab
+          printf '\ntty1::respawn:/usr/local/bin/vishwa-console\n' >> root/etc/inittab
+          for service in devfs dmesg mdev; do chroot root rc-update add "$service" sysinit; done
+          for service in bootmisc hostname; do chroot root rc-update add "$service" boot; done
+          chroot root rc-update add dbus default
+          chroot root rc-update add local default
+          mkdir -p root/etc/local.d
+          cat > root/etc/local.d/network.start <<'NET'
+          #!/bin/sh
+          for device in /sys/class/net/*; do
+            iface="${device##*/}"
+            [ "$iface" = lo ] && continue
+            ip link set "$iface" up
+            udhcpc -b -i "$iface"
+          done
+          NET
+          chmod +x root/etc/local.d/network.start
+          mksquashfs root early/root.sfs -comp xz -b 1M -noappend -processors 2
+          (cd early && find . -print | cpio -o -H newc --quiet) > iso/boot/initramfs
+          BUILD
+
+          cat > build/iso/boot/grub/grub.cfg <<'GRUB'
+          set default=0
+          set timeout=3
+          if loadfont unicode; then
+            set gfxmode=1024x768,auto
+            insmod all_video
+            insmod gfxterm
+            insmod png
+            terminal_output gfxterm
+            background_image /boot/grub/vishwa.png
+            set menu_color_normal=white/black
+            set menu_color_highlight=black/light-cyan
+          fi
+          menuentry 'Start Vishwa Linux 1.1 Lite' {
+            linux /boot/vmlinuz quiet console=tty0
+            initrd /boot/initramfs
+          }
+          GRUB
+          grub-mkrescue -o output/Vishwa-Linux-1.1-Lite-amd64.iso build/iso
+          cd output
+          iso=Vishwa-Linux-1.1-Lite-amd64.iso
+          sha256sum "$iso" > "$iso.sha256"
+          bytes="$(stat -c %s "$iso")"
+          echo "ISO size: $bytes bytes (target under 300000000)" | tee -a "$GITHUB_STEP_SUMMARY"
+          xorriso -indev "$iso" -report_el_torito plain > boot-report.txt
+          grep -q BIOS boot-report.txt
+          grep -q UEFI boot-report.txt
+      - name: Boot Openbox in QEMU
+        run: |
+          iso=output/Vishwa-Linux-1.1-Lite-amd64.iso
+          qemu-system-x86_64 -machine accel=tcg -smp 2 -m 2048 -vga virtio \
+            -cdrom "$iso" -boot d -display none -serial file:output/desktop-boot.log -no-reboot &
+          vm=$!
+          trap 'kill "$vm" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            if grep -q VISHWA_DESKTOP_READY output/desktop-boot.log; then
+              echo 'Openbox desktop booted in QEMU.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            kill -0 "$vm"
+            sleep 3
+          done
+          cat output/desktop-boot.log
+          exit 1
+      - name: Upload ISO build
+        if: ${{ always() && hashFiles('output/*.iso') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vishwa-Linux-1.1-Lite-amd64
+          path: output/
+          compression-level: 0
+          if-no-files-found: error
